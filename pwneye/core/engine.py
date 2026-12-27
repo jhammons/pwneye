@@ -3056,6 +3056,11 @@ def _deface_onvif(
             return True
         return False
 
+    if skip_darkening and text_completed:
+        tui.success("The target stream has been defaced!")
+        tui.info("To restore the previous configuration, run the tool again with --undeface")
+        return True
+
     if darkening_completed or text_completed:
         tui.success("The target stream has been (partially) defaced!")
         tui.info("To restore the previous configuration, run the tool again with --undeface")

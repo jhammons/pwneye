@@ -301,6 +301,14 @@ class DefaceEngineTests(unittest.TestCase):
         self.assertTrue(
             any("skipped at user request" in message for _, message in self.tui.messages)
         )
+        self.assertTrue(
+            any(
+                level == "success"
+                and "has been defaced!" in message
+                and "(partially)" not in message
+                for level, message in self.tui.messages
+            )
+        )
 
     def test_text_style_is_passed_through(self):
         entries_mock = self._patch_common()
