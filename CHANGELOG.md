@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Configurable ONVIF deface appearance: `--no-darken` to skip stream darkening, `--text-color` and `--bg-color` hex color overrides (with `none` for a transparent background), and `--font-size` overrides, each validated against the OSD options advertised by the device with best-effort warnings when unsupported
+
 ## [1.5.0] - 2026-12-24 (Panopticon)
 
 ### Added

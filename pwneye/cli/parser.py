@@ -4,7 +4,7 @@ import sys
 
 from rich_argparse import RichHelpFormatter
 
-from pwneye.core.utils.validators import validate_ip_or_domain, validate_port
+from pwneye.core.utils.validators import validate_bg_color, validate_font_size, validate_hex_color, validate_ip_or_domain, validate_port
 
 # Custom configuration for the parser
 RichHelpFormatter.styles.clear()
@@ -214,6 +214,32 @@ def parse_args(logger) -> argparse.Namespace:
         default=None,
         metavar="MESSAGE",
         help="Darken the stream and place MESSAGE at the center via ONVIF, then skip RTSP probing",
+    )
+    onvif.add_argument(
+        "--no-darken",
+        action="store_true",
+        help="Skip the stream darkening step and only touch text layers (requires --deface)",
+    )
+    onvif.add_argument(
+        "--text-color",
+        metavar="COLOR",
+        type=argparse_type(validate_hex_color, name="text color"),
+        default=None,
+        help="Override the OSD text color with a hex value like #FF0000 (requires --deface)",
+    )
+    onvif.add_argument(
+        "--bg-color",
+        metavar="COLOR",
+        type=argparse_type(validate_bg_color, name="background color"),
+        default=None,
+        help="Override the OSD background color with a hex value, or 'none' for a transparent background (requires --deface)",
+    )
+    onvif.add_argument(
+        "--font-size",
+        metavar="SIZE",
+        type=argparse_type(validate_font_size, name="font size"),
+        default=None,
+        help="Override the OSD text font size in points (requires --deface)",
     )
     onvif.add_argument(
         "--undeface",

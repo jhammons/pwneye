@@ -21,6 +21,56 @@ def validate_ip_or_domain(value: str) -> str:
 
     raise ValueError("Must be a valid IP address or hostname.")
 
+def validate_hex_color(value: str) -> str:
+    """
+    Validate a hexadecimal color in RRGGBB or #RRGGBB form.
+
+    :param value: The input string to validate.
+    :return: The normalized lowercase hexadecimal color without the leading '#'.
+    """
+    normalized = value.strip().lstrip("#")
+    if len(normalized) != 6:
+        raise ValueError("must be a hex color like #FF0000")
+
+    try:
+        int(normalized[0:2], 16)
+        int(normalized[2:4], 16)
+        int(normalized[4:6], 16)
+    except ValueError:
+        raise ValueError("must be a hex color like #FF0000")
+
+    return normalized.lower()
+
+def validate_bg_color(value: str) -> str:
+    """
+    Validate a background color: a hex color like #RRGGBB, or 'none' for a
+    transparent background.
+
+    :param value: The input string to validate.
+    :return: The normalized hex color, or the literal 'none'.
+    """
+    if value.strip().lower() in ("none", "transparent"):
+        return "none"
+
+    return validate_hex_color(value)
+
+def validate_font_size(value: str) -> int:
+    """
+    Validate an OSD font size as a positive integer number of points.
+
+    :param value: The input string to validate.
+    :return: The validated font size.
+    """
+    try:
+        size = int(value)
+    except ValueError:
+        raise ValueError("must be a positive integer")
+
+    if size < 1:
+        raise ValueError("must be a positive integer")
+
+    return size
+
 def validate_port(value: str) -> int:
     """
     Validate that the provided value is a valid TCP port.

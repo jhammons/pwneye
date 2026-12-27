@@ -433,6 +433,19 @@ The implementation is intentionally conservative and vendor-friendly:
 - for the text step, `pwneye` reuses existing writable ONVIF text layers rather than creating or deleting new OSD entries
 - this makes the feature more compatible across different camera families, even if the final visual result still depends on the firmware
 
+The appearance of the deface can be tuned as well:
+
+- `--no-darken` skips the stream darkening step and only changes the text layers
+- `--text-color COLOR` overrides the OSD text color with a hex value like `#FFFFFF`
+- `--bg-color COLOR` overrides the OSD background color, or accepts `none` for a transparent background
+- `--font-size SIZE` overrides the OSD text font size in points
+
+These overrides require `--deface` and are best-effort: `pwneye` checks the OSD options advertised by the camera and warns when a requested property is not supported, for example a colorspace the device does not list or a background transparency range it does not expose.
+
+```bash
+pwneye -t 192.168.1.135 --deface "THIS CAMERA IS EXPOSED" --no-darken --text-color '#FFFFFF' --bg-color none --font-size 24
+```
+
 Example:
 
 ```text

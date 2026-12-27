@@ -328,6 +328,19 @@ def _initialize_environment(args: argparse.Namespace, tui: TUI) -> Result:
     if args.undeface and args.deface is not None:
         tui.error("Cannot use --undeface together with --deface")
         return Result(ok=False, exit_code=ExitCode.FAILURE)
+    deface_style_options = (
+        ("--no-darken", args.no_darken),
+        ("--text-color", args.text_color is not None),
+        ("--bg-color", args.bg_color is not None),
+        ("--font-size", args.font_size is not None),
+    )
+    for option_name, enabled in deface_style_options:
+        if enabled and args.deface is None:
+            tui.error(
+                "Cannot use {option} without --deface",
+                option=option_name,
+            )
+            return Result(ok=False, exit_code=ExitCode.FAILURE)
     if args.shell and args.reboot:
         tui.error("Cannot use --shell together with --reboot")
         return Result(ok=False, exit_code=ExitCode.FAILURE)
@@ -2243,7 +2256,14 @@ def _run_onvif_scan(
             tui=tui,
             announce=not used_cached_onvif_auth,
         )
-        deface_completed = _deface_onvif(args.target, camera, args.deface, tui)
+        deface_completed = _deface_onvif(
+            args.target,
+            camera,
+            args.deface,
+            tui,
+            style=_build_deface_style(args),
+            skip_darkening=args.no_darken,
+        )
         return [], None, credentials, deface_completed
 
     if args.undeface:
@@ -2817,10 +2837,22 @@ def _extract_onvif_capabilities(camera: object, tui: TUI) -> None:
         tui.warning("Unable to determine additional ONVIF capabilities")
 
 
+def _build_deface_style(args: argparse.Namespace) -> dict[str, Any]:
+    """
+    Collect the requested ONVIF deface appearance overrides from parsed arguments.
+    """
+    return {
+        "font_color": args.text_color,
+        "background_color": args.bg_color,
+        "font_size": args.font_size,
+    }
+
+
 def _run_onvif_text_deface(
     camera: object,
     message: str,
     tui: TUI,
+    style: dict[str, Any] | None = None,
 ) -> bool:
     """
     Apply the ONVIF text replacement workflow and verify the result.
@@ -2830,7 +2862,7 @@ def _run_onvif_text_deface(
         "Trying to replace the current on-stream text with {text}",
         text=message_label,
     )
-    update_results = onvif.deface_osd_entries(camera, message)
+    update_results = onvif.deface_osd_entries(camera, message, style)
     if not update_results:
         tui.error("No writable on-screen text layer was found")
         return False
@@ -2924,29 +2956,40 @@ def _deface_onvif(
     camera: object,
     message: str,
     tui: TUI,
+    style: dict[str, Any] | None = None,
+    skip_darkening: bool = False,
 ) -> bool:
     """
     Darken the stream and overwrite ONVIF OSD text entries when available.
     """
     tui.info("Inspecting ONVIF deface capabilities...")
     deface_support = onvif.get_deface_support(camera)
-    supports_darkening = bool(deface_support.get("darkening"))
+    supports_darkening = bool(deface_support.get("darkening")) and not skip_darkening
     supports_text = bool(deface_support.get("text"))
 
+    if skip_darkening:
+        tui.info("Stream darkening skipped at user request")
+
     if not supports_darkening and not supports_text:
-        tui.error("The target does not support ONVIF deface")
-        if deface_support.get("imaging_traceback"):
-            tui.warning("Something went wrong while talking to the target")
-        elif deface_support.get("imaging_error"):
-            tui.warning("{reason}", reason=deface_support["imaging_error"])
+        if skip_darkening:
+            tui.error("Text deface was requested, but no writable on-stream text layer was found")
+        else:
+            tui.error("The target does not support ONVIF deface")
+            if deface_support.get("imaging_traceback"):
+                tui.warning("Something went wrong while talking to the target")
+            elif deface_support.get("imaging_error"):
+                tui.warning("{reason}", reason=deface_support["imaging_error"])
         return False
 
     if supports_darkening and supports_text:
         tui.info2("The target supports ONVIF deface")
         confirm_message = "Do you want to proceed with the deface attempt?"
+    elif skip_darkening and supports_text:
+        tui.info2("The target supports ONVIF text deface")
+        confirm_message = "Do you want to proceed with the text-only deface attempt?"
     else:
         tui.warning("Only a partial deface is available on this target")
-        if not supports_darkening:
+        if not supports_darkening and not skip_darkening:
             tui.warning("Stream darkening is not available through ONVIF")
         if not supports_text:
             tui.warning("No writable on-stream text layer was found")
@@ -2958,6 +3001,10 @@ def _deface_onvif(
     ):
         tui.warning("Deface aborted at user request")
         return False
+
+    resolved_style, style_warnings = onvif.resolve_deface_style(camera, style or {})
+    for warning_text in style_warnings:
+        tui.warning(warning_text)
 
     message_label = "an empty string" if message == "" else message
     tui.warning(
@@ -2999,6 +3046,7 @@ def _deface_onvif(
             camera,
             message,
             tui,
+            style=resolved_style,
         )
 
     if supports_darkening and supports_text:

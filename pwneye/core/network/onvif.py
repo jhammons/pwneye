@@ -1271,6 +1271,40 @@ def _serialize_osd_color(color: Any) -> dict[str, Any] | None:
     return payload
 
 
+ONVIF_RGB_COLORSPACE = "http://www.onvif.org/ver10/colorspace/RGB"
+
+
+def parse_hex_color(value: str) -> tuple[int, int, int]:
+    """
+    Convert a hexadecimal color string into its RGB channel values.
+    """
+    normalized = value.strip().lstrip("#")
+    if len(normalized) != 6:
+        raise ValueError("must be a hex color like #FF0000")
+
+    try:
+        channels = tuple(int(normalized[index:index + 2], 16) for index in (0, 2, 4))
+    except ValueError:
+        raise ValueError("must be a hex color like #FF0000")
+
+    return channels
+
+
+def build_osd_color_payload(rgb: tuple[int, int, int]) -> dict[str, Any]:
+    """
+    Build a SetOSD-safe OSD color payload for an RGB triplet.
+    """
+    red, green, blue = rgb
+    return {
+        "Color": {
+            "X": red / 255.0,
+            "Y": green / 255.0,
+            "Z": blue / 255.0,
+            "Colorspace": ONVIF_RGB_COLORSPACE,
+        },
+    }
+
+
 def _serialize_osd_position(position: Any) -> dict[str, Any] | None:
     """
     Convert an ONVIF OSD position object into a SetOSD-safe dictionary.
@@ -1384,7 +1418,7 @@ def _find_osd_entry_by_token(
     return None
 
 
-def _build_defaced_osd_payload(osd: Any, message: str) -> dict[str, Any]:
+def _build_defaced_osd_payload(osd: Any, message: str, style: dict[str, Any] | None = None) -> dict[str, Any]:
     """
     Build a minimal standards-compliant SetOSD payload.
 
@@ -1434,6 +1468,24 @@ def _build_defaced_osd_payload(osd: Any, message: str) -> dict[str, Any]:
         persistent = getattr(existing_text, "IsPersistentText", None)
         if persistent is not None:
             payload["TextString"]["IsPersistentText"] = persistent
+
+    if style:
+        text_string = payload["TextString"]
+
+        font_size = style.get("font_size")
+        if font_size is not None:
+            text_string["FontSize"] = font_size
+
+        font_color = style.get("font_color")
+        if font_color is not None:
+            text_string["FontColor"] = font_color
+
+        background = style.get("background") or {}
+        if background.get("color") is not None:
+            background_color = dict(background["color"])
+            if background.get("transparent") is not None:
+                background_color["Transparent"] = background["transparent"]
+            text_string["BackgroundColor"] = background_color
 
     return payload
 
@@ -1790,6 +1842,173 @@ def get_deface_support(client: ONVIFClient) -> Dict[str, Any]:
     }
 
 
+def _parse_osd_color_options(color_options: Any) -> dict[str, Any]:
+    """
+    Convert an OSDColorOptions object into a plain capability dictionary.
+    """
+    if color_options is None:
+        return {}
+
+    info: dict[str, Any] = {}
+
+    color_choice = getattr(color_options, "Color", None)
+    if color_choice is not None:
+        entries = color_choice if isinstance(color_choice, (list, tuple)) else [color_choice]
+        colorspaces: list[str] = []
+        for entry in entries:
+            colorspace = getattr(entry, "Colorspace", None)
+            if colorspace is not None:
+                colorspaces.append(str(colorspace))
+
+        if colorspaces:
+            info["colorspaces"] = colorspaces
+
+    transparent_range = getattr(color_options, "Transparent", None)
+    if transparent_range is not None:
+        minimum = _coerce_numeric(getattr(transparent_range, "Min", None))
+        maximum = _coerce_numeric(getattr(transparent_range, "Max", None))
+        if minimum is not None or maximum is not None:
+            info["transparent_range"] = (minimum, maximum)
+
+    return info
+
+
+def get_osd_text_options(client: ONVIFClient) -> dict[str, Any]:
+    """
+    Best-effort query of the OSD text capabilities advertised by the device.
+
+    Returns an empty dictionary when the device does not expose GetOSDOptions.
+    """
+    for service in _media_service_candidates(client):
+        try:
+            profiles = service.GetProfiles()
+        except Exception:
+            profiles = []
+
+        if not isinstance(profiles, (list, tuple)):
+            profiles = []
+
+        tokens: list[str] = []
+        for profile in profiles or []:
+            for token in _extract_osd_configuration_tokens(profile):
+                if token not in tokens:
+                    tokens.append(token)
+
+        for token in tokens:
+            try:
+                options = service.GetOSDOptions(ConfigurationToken=token)
+            except Exception:
+                continue
+
+            text_options = getattr(options, "TextOption", None)
+            if text_options is None:
+                continue
+
+            parsed: dict[str, Any] = {}
+
+            font_size_range = getattr(text_options, "FontSizeRange", None)
+            if font_size_range is not None:
+                minimum = _coerce_numeric(getattr(font_size_range, "Min", None))
+                maximum = _coerce_numeric(getattr(font_size_range, "Max", None))
+                if minimum is not None or maximum is not None:
+                    parsed["font_size_range"] = (minimum, maximum)
+
+            font_color = _parse_osd_color_options(getattr(text_options, "FontColor", None))
+            if font_color:
+                parsed["font_color"] = font_color
+
+            background_color = _parse_osd_color_options(getattr(text_options, "BackgroundColor", None))
+            if background_color:
+                parsed["background_color"] = background_color
+
+            if parsed:
+                return parsed
+
+    return {}
+
+
+def resolve_deface_style(
+    client: ONVIFClient,
+    style: dict[str, Any],
+) -> tuple[dict[str, Any], list[str]]:
+    """
+    Validate a requested deface appearance against the device capabilities.
+
+    Returns the resolved style payload (ready for SetOSD) and the list of
+    human-readable warnings describing best-effort compromises.
+    """
+    warnings: list[str] = []
+    resolved: dict[str, Any] = {}
+
+    if not style:
+        return resolved, warnings
+
+    options = get_osd_text_options(client)
+
+    font_size = style.get("font_size")
+    if font_size is not None:
+        size = int(font_size)
+        font_size_range = options.get("font_size_range")
+        if font_size_range:
+            minimum, maximum = font_size_range
+            if minimum is not None and size < int(minimum):
+                size = int(minimum)
+            if maximum is not None and size > int(maximum):
+                size = int(maximum)
+                warnings.append(
+                    "The device clamped the requested font size to {size} pt".format(size=size)
+                )
+            elif minimum is not None and int(font_size) < int(minimum):
+                warnings.append(
+                    "The device raised the requested font size to {size} pt".format(size=size)
+                )
+        resolved["font_size"] = size
+
+    font_color = style.get("font_color")
+    if font_color:
+        try:
+            rgb = parse_hex_color(font_color)
+        except ValueError:
+            warnings.append("The requested text color is not a valid hex color and was skipped")
+        else:
+            colorspaces = (options.get("font_color") or {}).get("colorspaces") or []
+            if colorspaces and ONVIF_RGB_COLORSPACE not in colorspaces:
+                warnings.append(
+                    "The device does not advertise RGB support for the text color and may ignore it"
+                )
+            resolved["font_color"] = build_osd_color_payload(rgb)
+
+    background = style.get("background_color")
+    if background:
+        if background.strip().lower() in ("none", "transparent"):
+            transparent_range = (options.get("background_color") or {}).get("transparent_range")
+            if transparent_range and transparent_range[1] is not None:
+                resolved["background"] = {
+                    "color": build_osd_color_payload((0, 0, 0)),
+                    "transparent": int(transparent_range[1]),
+                }
+            else:
+                warnings.append(
+                    "The device does not advertise background transparency and may ignore the request"
+                )
+        else:
+            try:
+                rgb = parse_hex_color(background)
+            except ValueError:
+                warnings.append("The requested background color is not a valid hex color and was skipped")
+            else:
+                colorspaces = (options.get("background_color") or {}).get("colorspaces") or []
+                if colorspaces and ONVIF_RGB_COLORSPACE not in colorspaces:
+                    warnings.append(
+                        "The device does not advertise RGB support for the background color and may ignore it"
+                    )
+                resolved["background"] = {
+                    "color": build_osd_color_payload(rgb),
+                }
+
+    return resolved, warnings
+
+
 def build_deface_restore_profile(
     client: ONVIFClient,
     message: str,
@@ -1857,6 +2076,7 @@ def supports_factory_reset(client: ONVIFClient) -> bool:
 def deface_osd_entries(
     client: ONVIFClient,
     message: str,
+    style: dict[str, Any] | None = None,
 ) -> List[Dict[str, str]]:
     """
     Overwrite only existing ONVIF Text/Plain OSD entries.
@@ -1874,7 +2094,7 @@ def deface_osd_entries(
             continue
 
         try:
-            payload = _build_defaced_osd_payload(osd, message)
+            payload = _build_defaced_osd_payload(osd, message, style)
             service.SetOSD(OSD=payload)
 
             results.append({
